@@ -1,0 +1,5 @@
+__pycache__/
+# your own rules and plans stay yours
+rules.txt
+rules.py
+tidy-plan*.txt
