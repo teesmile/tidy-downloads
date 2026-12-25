@@ -10,13 +10,19 @@ permissions:
 jobs:
   test:
     name: ${{ matrix.system }}, Python ${{ matrix.python }}
-    runs-on: ${{ matrix.system }}-latest
+    runs-on: ${{ matrix.system }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        system: [ubuntu, windows, macos]
+        system: [ubuntu-latest, windows-latest, macos-latest]
         python: ["3.9", "3.14"]
+        exclude:            # GitHub has no Python this old for the newest Ubuntu
+          - system: ubuntu-latest
+            python: "3.9"
+        include:
+          - system: ubuntu-24.04
+            python: "3.9"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
