@@ -8,13 +8,12 @@ You see every move before anything happens. It never deletes a file or writes ov
 $ python3 ~/tidy.py
 Looking for places that need tidying...
 
-   1  ~/Downloads                 70 things    713 MB
+   1  ~/Downloads                 69 things    715 MB
    2  ~/Desktop                   38 things   30.9 MB
    3  ~/Old laptop               212 things    3.0 GB
    4  /media/jane/Backup          61 things    116 MB   another drive
 
 Which ones? Type their numbers, or any other folder, or press Enter for all: 1 2
-Looking through your folders...
 
 WHERE THINGS WOULD GO              things      size
 ~/Pictures/Screenshots                 38   30.9 MB
@@ -74,7 +73,7 @@ Anything that changed in the last 7 days stays where it is, because you may stil
 
 ## Pick where
 
-It looks round your computer first and lists the places that could do with tidying. Those are your main folders, plus any other folder or plugged-in drive that's a pile of different things. Type the numbers you want, or press Enter for all of them. You can also type a folder that isn't on the list.
+It looks round your computer first and lists the places that could do with tidying, with how much would move out of each one. Those are your main folders, plus any other folder or plugged-in drive that's a pile of different things. Type the numbers you want, or press Enter for all of them. You can also type a folder that isn't on the list.
 
 To skip the question, say where in the command:
 

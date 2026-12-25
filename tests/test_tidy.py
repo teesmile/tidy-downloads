@@ -471,6 +471,21 @@ tidy.main()
                 self.assertIn(why, out)
                 self.assertIn("Nothing has moved.", out)
 
+    def test_the_list_only_counts_what_would_move(self):
+        for n in range(3):
+            self.put(f"Downloads/today {n}.pdf", when=time.time())
+        self.put("Downloads/server.pem")
+        self.put("Desktop/today.docx", when=time.time())
+        code, out = self.talk("")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Nothing needs moving.", out)
+        self.assertIn("4  changed in the last 7 days", out)
+        self.assertNotIn("Which ones?", out)
+        self.put("Downloads/old.pdf")
+        code, out = self.talk("q")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(re.findall(r"^ +\d+  (\S.*?)  +(\d+) thing", out, re.M), [("~/Downloads", "1")], out)
+
     def test_places_it_wont_touch(self):
         self.put("my-app/.git/HEAD")
         self.put("my-app/docs/a.pdf")

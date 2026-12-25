@@ -725,6 +725,7 @@ class Item:
     inside: set = field(default_factory=set)
     code: bool = False
     stub: bool = False   # online only
+    away: bool = False   # in one of your main folders, but not one you picked
     hold: str = ""
     edits: list = field(default_factory=list)
 
@@ -1530,25 +1531,9 @@ def make_items(found, rules):
     return items
 
 
-def size_of(e):
-    try:
-        return e.stat(follow_symlinks=False).st_size
-    except OSError:
-        return 0
-
-
-def find_places(dirs, rules, found):
-    """Everywhere that could do with tidying: your main folders first, then the fullest of the others."""
-    main = {n: Place(n, dirs.get(n, HOME)) for n in (*dirs, "home")}
-    for e, root in found:
-        place = main[root.split("/")[0]]
-        is_dir = e.is_dir(follow_symlinks=False)
-        if (is_dir and root in LIBRARY) or rules.left_alone(e.name) or split_name(e.name)[1] in LAUNCH_EXT:
-            continue        # it wouldn't move anyway
-        place.count += 1
-        place.size += 0 if is_dir else size_of(e)
-
-    others = []
+def piles(dirs, rules):
+    """Other folders, at home and on other disks, that are a pile of different things. The fullest come first."""
+    found = []
     done = {key(d) for d in dirs.values()} | {key(HOME)}
     skip = PROGRAMS | WINDOWS_OWN | SKIP_DIRS | {"users", "lost+found", "public"}
     stop = time.time() + 8      # a big slow disk shouldn't keep anyone waiting
@@ -1566,15 +1551,26 @@ def find_places(dirs, rules, found):
                 files = [e for e in entries if e.is_file(follow_symlinks=False)]
                 known = sum(KINDS.get(split_name(e.name)[1], "other") in FAMILY for e in files)
                 if messy(files) or known >= 5 and (here.name.lower() in DUMPS or level == 0 and not runs_a_computer(here)):
-                    others.append(Place("place", here, len(files), sum(map(size_of, files))))
+                    found.append((len(files), here))
             for e in entries if level < 3 else ():
                 low = e.name.lower()
                 if e.is_dir(follow_symlinks=False) and low not in skip and not low.endswith("_files") \
                         and split_name(low)[1] not in MAC_APPS and key(Path(e.path)) not in done \
                         and not rules.left_alone(e.name) and not os.path.ismount(e.path):
                     queue.append((Path(e.path), level + 1))
-    others.sort(key=lambda p: -p.count)
-    return [p for p in main.values() if p.count] + others[:12]
+    found.sort(key=lambda t: -t[0])
+    return [path for _, path in found[:12]]
+
+
+def tally(moves, dirs, others):
+    """How much would move out of each place, leaving out the ones where nothing would."""
+    places = {**{dirs.get(n, HOME): Place(n, dirs.get(n, HOME)) for n in (*dirs, "home")}, **{p: Place("place", p) for p in others}}
+    inner = {dirs["Pictures"] / "Screenshots": dirs["Pictures"], dirs["Videos"] / "Screencasts": dirs["Videos"]}
+    for src, _, size in moves:
+        place = places[inner.get(src.parent, src.parent)]
+        place.count += 1
+        place.size += size
+    return [p for p in places.values() if p.count]
 
 
 def named(word, dirs, rules):
@@ -1645,27 +1641,13 @@ def answer(question):
         return None
 
 
-def where(wanted, dirs, rules, found):
-    """(which of your main folders, which other folders) to tidy"""
-    everything = {*dirs, "home"}
-    if wanted and [w.lower() for w in wanted] != ["all"]:
-        try:
-            chosen = [named(w, dirs, rules) for w in wanted]
-        except ValueError as e:
-            sys.exit(f"Nothing has moved: {e}.")
-    elif not wanted and not talking():
-        return everything, []
-    else:
-        print("Looking for places that need tidying...")
-        chosen = places = find_places(dirs, rules, found)
-        if not wanted:
-            chosen = ask_where(places, dirs, rules)
-            if chosen is None:
-                return everything, []
+def split(chosen):
+    """(which of your main folders, which other folders)"""
     return {p.name for p in chosen if p.name != "place"}, list(dict.fromkeys(p.path for p in chosen if p.name == "place"))
 
 
 def ask_where(places, dirs, rules):
+    """The places you pick from the list, or none of them if you'd rather stop."""
     print()
     width = max([len(clean(show(p.path))) for p in places] + [20]) + 2
     for n, p in enumerate(places, 1):
@@ -1675,13 +1657,13 @@ def ask_where(places, dirs, rules):
     if places:
         question = "\nWhich ones? Type their numbers, or any other folder, or press Enter for all: "
     else:
-        question = "Nothing looks untidy. Type a folder to tidy it anyway, or press Enter to stop: "
+        question = "Type a folder to tidy it anyway, or press Enter to stop: "
     while True:
         text = answer(question)
         if text is None:
-            return None
-        if text.lower() in ("q", "quit", "no", "none") or not (text or places):
-            sys.exit("Nothing has moved.")
+            return places
+        if text.lower() in ("q", "quit", "no", "none"):
+            return []
         try:
             return pick(text, places, dirs, rules)
         except ValueError as e:
@@ -1719,28 +1701,37 @@ def plan(days, wanted=(), last_question=False):
             sys.exit(f"{show(p)} has changes in it that you haven't used yet. Use it first:\n\n  {command('apply')}\n\n"
                      "Or delete it, then run plan again.")
     rules = read_rules()
-    found = lying_around(dirs, rules)
-    main, others = where(wanted, dirs, rules, found)
-    print("Looking through your folders...")
-    runs = []                        # (where things go, what's there)
-    if main:
-        items = make_items(found, rules)
-        for i in items:
-            if i.root.split("/")[0] not in main:
-                i.hold = i.hold or ELSEWHERE
-            elif any(i.path == p or i.path in p.parents for p in others):
-                i.hold = PICKED
-        runs.append((dirs, items))
-    for p in others:
-        layout = inside(p)
-        runs.append((layout, make_items([(e, "place") for e in not_filed(p, layout, rules)], rules)))
-    everything = [i for _, items in runs for i in items]
-    editing, edited = project_clips(everything)
-    protect(runs, editing, days, dirs)
-    taken = set()
-    moves = [m for layout, items in runs for m in sort_out(layout, items, rules, taken)]
-    write_plan(moves, everything, dirs)
-    print_plan(moves, everything, runs, dirs, days, last_question)
+    main, others = {*dirs, "home"}, []
+    asking = not wanted and talking()
+    if asking or [w.lower() for w in wanted] == ["all"]:
+        print("Looking for places that need tidying...")
+        others = piles(dirs, rules)
+    else:
+        if wanted:
+            try:
+                main, others = split([named(w, dirs, rules) for w in wanted])
+            except ValueError as e:
+                sys.exit(f"Nothing has moved: {e}.")
+        print("Looking through your folders...")
+    runs, edited = look(main, others, dirs, rules, days)
+    if asking:
+        places = tally(all_moves(runs, rules, compare=False), dirs, others)
+        if not places:
+            report([], runs, dirs, days, last_question)
+        chosen = ask_where(places, dirs, rules)
+        if not chosen:
+            if places:
+                print("Nothing has moved.")
+            sys.exit()
+        main, picked = split(chosen)
+        more, older = look(set(), [p for p in picked if p not in others], dirs, rules, days)
+        edited |= older
+        runs = [(layout, items) for layout, items in runs if (main if layout is dirs else layout["Downloads"] in picked)] + more
+        for layout, items in runs:
+            if layout is dirs:
+                narrow(items, main, picked)
+    moves = all_moves(runs, rules)
+    report(moves, runs, dirs, days, last_question)
     lost = len({key(a) for a, _, _ in moves} & edited)
     if lost:
         print(f"\n  {many(lost, 'clip')} in this plan {'belongs' if lost == 1 else 'belong'} to video projects you haven't "
@@ -1749,10 +1740,50 @@ def plan(days, wanted=(), last_question=False):
     return len(moves)
 
 
-def sort_out(dirs, items, rules, taken):
+def look(main, others, dirs, rules, days):
+    """What's lying in each place, with a reason on everything that stays: [(where things go, what's there)].
+    The second half is the clips from older video projects."""
+    runs = []
+    if main:
+        items = make_items(lying_around(dirs, rules), rules)
+        narrow(items, main, others)
+        runs.append((dirs, items))
+    for p in others:
+        layout = inside(p)
+        runs.append((layout, make_items([(e, "place") for e in not_filed(p, layout, rules)], rules)))
+    if not runs:
+        return [], set()
+    editing, edited = project_clips([i for _, items in runs for i in items])
+    protect(runs, editing, days, dirs)
+    return runs, edited
+
+
+def narrow(items, main, others):
+    """Leaves out your main folders that weren't picked. What's in them only counts as somewhere to put things."""
+    for i in items:
+        i.away = i.root.split("/")[0] not in main
+        if i.away:
+            i.hold = i.hold or ELSEWHERE
+        elif any(i.path == p or i.path in p.parents for p in others):
+            i.hold = PICKED
+
+
+def all_moves(runs, rules, compare=True):
+    taken = set()
+    return [m for layout, items in runs for m in sort_out(layout, items, rules, taken, compare)]
+
+
+def report(moves, runs, dirs, days, last_question):
+    items = [i for _, items in runs for i in items if not i.away]
+    write_plan(moves, items, dirs)
+    print_plan(moves, items, runs, dirs, days, last_question)
+
+
+def sort_out(dirs, items, rules, taken, compare):
     """The moves for one layout: your main folders together, or one other folder. Each is (from, to, size)."""
     units = make_units(items)
-    find_copies(units)
+    if compare:
+        find_copies(units)
     inner = {dirs["Pictures"] / "Screenshots": "Pictures/Screenshots", dirs["Videos"] / "Screencasts": "Videos/Screencasts"}
     shots = [u for u in units if u.lead.root in inner.values()]
     for u in shots:
@@ -1847,7 +1878,7 @@ def write_plan(moves, items, dirs):
         out.append("")
     held = defaultdict(list)
     for i in items:
-        if i.hold and i.hold != ELSEWHERE:
+        if i.hold:
             held[i.hold].append(i)
     out.append("# ------------------------------------------------------------ STAYING WHERE THEY ARE")
     out.append("")
@@ -1883,7 +1914,7 @@ def print_plan(moves, items, runs, dirs, days, last_question):
     def root_of(path):
         return max((r for r in roots if r in path.parents), key=lambda r: len(r.parts), default=HOME)
 
-    held = Counter(i.hold for i in items if i.hold and i.hold != ELSEWHERE)
+    held = Counter(i.hold for i in items if i.hold)
     groups = defaultdict(list)          # one line per folder in Documents, Videos and so on
     uploads = defaultdict(list)
     for a, b, size in moves:
