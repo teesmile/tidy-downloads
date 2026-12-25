@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """
-tidy.py - tidies the files on your computer: Downloads, Desktop, Documents, Pictures, Videos and Music,
-and loose documents and media in your home folder.
+tidy.py - tidies the files on your computer: the usual folders, plus any other folder or drive you pick.
 
-  plan     looks, moves nothing and writes every move it would make to tidy-plan.txt in Downloads
+Run it on its own and it shows what would move in the places you pick, then asks before it moves anything.
+Or do it in steps:
+
+  plan     asks where, moves nothing and writes every move it would make to tidy-plan.txt in Downloads
   apply    does what the plan says
   undo     puts everything back
   rules    shows the file your own rules go in, and makes it if you haven't got one yet
 
-Add --days 3 to plan to count only the last 3 days as current work instead of 7.
+To skip the question, say where:  plan downloads desktop,  plan "~/Old laptop"  or  plan all
+Add --days 3 to count only the last 3 days as current work instead of 7.
 
 It never deletes anything and never overwrites anything. Every move is written to a
 log before it happens, so undo works even if the computer dies halfway.
@@ -194,9 +197,11 @@ PARTIAL = "still downloading, or stopped halfway"
 DRIVE = "on another drive"
 ODD = "name has characters the plan can't write on one line"
 ROOTED = "belongs to root, so it can't be moved without sudo"
-UNKNOWN = "a kind of file this script doesn't know, already in Documents, Pictures, Videos or Music"
+UNKNOWN = "a kind of file this script doesn't know, and not in Downloads or on the Desktop"
 LONG = "its new path would be too long for Windows"
 WITH = "goes with something that's staying"
+ELSEWHERE = "not in the places you picked"
+PICKED = "tidied on the inside instead, because you picked it"
 
 # ------------------------------------------------------------- this computer
 
@@ -209,6 +214,7 @@ if WINDOWS or MAC:
     STATE = OWN = HOME / ".tidy"
 NOW = time.time()
 LIBRARY = ("Documents", "Pictures", "Videos", "Music")
+SETTLED = LIBRARY + ("place",)      # folders in these stay as they are; 'place' is any other folder you pick
 LIBC = None if WINDOWS else ctypes.CDLL(None, use_errno=True)
 
 
@@ -562,7 +568,7 @@ def place(item, ctx):
     A function gets the thing, its simplified name, the context and the rule's folder. It answers None for
     'not mine', or whatever goes after the folder: '' for the folder itself, '/Jane' for one inside it.
     """
-    if item.root == "Music" or (item.is_dir and item.root in LIBRARY):
+    if item.root == "Music" or (item.is_dir and item.root in SETTLED):
         return None
     text = simple(item.label, item.is_dir)
     for folder, rule in ctx.rules.lines:
@@ -757,7 +763,7 @@ def sane(t):
     return t if 1262304000 < t < NOW + 86400 else 0     # 2010 up to tomorrow
 
 
-def look_in(item):
+def look_in(item, levels=1000):
     """Size, newest change and tell-tale names of a folder."""
     stack = [(str(item.path), 0)]
     size = files = 0
@@ -776,7 +782,7 @@ def look_in(item):
                 if e.is_dir(follow_symlinks=False):
                     if depth < 3 and low in CODE_DIRS:
                         item.code = True
-                    if low not in SKIP_DIRS:
+                    if low not in SKIP_DIRS and depth < levels:
                         stack.append((e.path, depth + 1))
                     continue
                 st = e.stat(follow_symlinks=False)
@@ -833,7 +839,7 @@ def make_item(entry, root, rules):
     own = sane(st.st_mtime)
     if item.is_dir:
         item.kind = "folder"
-        item.newest = max(look_in(item), own)
+        item.newest = max(look_in(item, 1 if root == "place" else 1000), own)
         item.when = item.newest or item.arrived or NOW
         if MAC and split_name(item.name)[1] in MAC_APPS:
             item.hold = APPS
@@ -858,7 +864,7 @@ def make_item(entry, root, rules):
         elif ext in SECRET_EXT or (ext in SECRET_IN and SECRET_NAME.search(flat(item.stem))) \
                 or (ext == "key" and st.st_size < 65536):
             item.hold = KEYS
-        elif item.kind == "other" and root in LIBRARY:
+        elif item.kind == "other" and root in SETTLED:
             item.hold = UNKNOWN
     if "\n" in item.name or "\r" in item.name or " => " in item.name or item.name != item.name.strip():
         item.hold = ODD
@@ -1089,9 +1095,10 @@ def project_clips(items):
     return active, older
 
 
-def protect(items, clips, days, dirs):
+def protect(runs, clips, days, dirs):
     """Fill in why an item stays put. First reason wins."""
-    parents = {i.path.parent for i in items}
+    everything = [i for _, items in runs for i in items]
+    parents = {i.path.parent for i in everything}
     busy = running_paths()
     open_now = {p: children_of(p, busy) for p in parents}
     in_edit = {p: children_of(p, clips) for p in parents}
@@ -1099,27 +1106,29 @@ def protect(items, clips, days, dirs):
         sessions = os.listdir(HOME / ".claude/projects")
     except OSError:
         sessions = []
-    used = pointed_at([i for i in items if not i.hold], dirs)
-    # After a restore or a fresh install every file "arrived" at once, so arrival says nothing.
-    old = [i for i in items if not i.is_dir and i.newest and NOW - i.newest > days * 86400]
-    fresh = [i for i in old if NOW - i.arrived <= days * 86400]
-    trust_arrival = len(fresh) < 50 or len(fresh) < len(old) / 2
-    for i in items:
-        if i.hold:
-            continue
-        code_name = re.sub(r"[^A-Za-z0-9]", "-", str(i.path))
-        if i.is_dir and any(s == code_name or s.startswith(code_name + "-") for s in sessions):
-            i.hold = CODE
-        elif i in used:
-            i.hold = USED
-        elif key(i.name) in open_now[i.path.parent]:
-            i.hold = OPEN
-        elif key(i.name) in in_edit[i.path.parent]:
-            i.hold = CLIPS.format(EDIT_DAYS)
-        elif NOW - max(i.newest, i.arrived if trust_arrival else 0) <= days * 86400:
-            i.hold = RECENT.format(days)
-        elif i.is_dir and (os.path.ismount(i.path) or drive(i.path) != drive(i.path.parent)):
-            i.hold = DRIVE
+    used = pointed_at([i for i in everything if not i.hold], dirs)
+    for _, items in runs:
+        # After a restore or a fresh install every file "arrived" at once, so arrival says nothing.
+        # The same goes for another folder you pick, which is often a pile of old files you've just copied over.
+        old = [i for i in items if not i.is_dir and i.newest and NOW - i.newest > days * 86400]
+        fresh = [i for i in old if NOW - i.arrived <= days * 86400]
+        trust_arrival = (len(fresh) < 50 or len(fresh) < len(old) / 2) and not any(i.root == "place" for i in items)
+        for i in items:
+            if i.hold:
+                continue
+            code_name = re.sub(r"[^A-Za-z0-9]", "-", str(i.path))
+            if i.is_dir and any(s == code_name or s.startswith(code_name + "-") for s in sessions):
+                i.hold = CODE
+            elif i in used:
+                i.hold = USED
+            elif key(i.name) in open_now[i.path.parent]:
+                i.hold = OPEN
+            elif key(i.name) in in_edit[i.path.parent]:
+                i.hold = CLIPS.format(EDIT_DAYS)
+            elif NOW - max(i.newest, i.arrived if trust_arrival else 0) <= days * 86400:
+                i.hold = RECENT.format(days)
+            elif i.is_dir and (os.path.ismount(i.path) or drive(i.path) != drive(i.path.parent)):
+                i.hold = DRIVE
 
 
 # --------------------------------------------------------------- the grouping
@@ -1204,7 +1213,7 @@ def find_copies(units):
             except OSError:
                 pass
         for twins in by_bytes.values():
-            twins.sort(key=lambda t: (not t[1].hold, t[1].root not in LIBRARY,
+            twins.sort(key=lambda t: (not t[1].hold, t[1].root not in SETTLED,
                                       drop_copy_mark(t[1].stem) != t[1].stem, t[1].arrived or t[1].newest))
             for u, i in twins[1:]:
                 if not i.hold:
@@ -1236,7 +1245,7 @@ def is_plain(f):
     """An ordinary folder that other things can go into, not a website, an app or a bundle."""
     bundle = MAC and re.search(r"\.[A-Za-z][A-Za-z0-9]{2,}$", f.name)       # 'Song.band' looks like a file but is a folder
     return f.is_dir and not f.code and not bundle and not (f.inside & NOT_PLAIN) \
-        and (not f.hold or (f.hold.startswith("changed in the last") and f.root in LIBRARY))
+        and (not f.hold or ((f.hold == ELSEWHERE or f.hold.startswith("changed in the last")) and f.root in SETTLED))
 
 
 def usable(path, items_by_path):
@@ -1284,14 +1293,14 @@ def group(units, dirs, items, rules):
     for f in folders:
         words = family(f.name)
         if telling(words) and is_plain(f) and not unit_of[f].ruled:
-            parents.append((len(words), f.root not in LIBRARY, drop_copy_mark(f.name) != f.name, -f.count, f.name,
+            parents.append((len(words), f.root not in SETTLED, drop_copy_mark(f.name) != f.name, -f.count, f.name,
                             words, f))
     parents.sort(key=lambda t: t[:5])
     rank = {t[-1]: n for n, t in enumerate(parents)}
     nested = set()
     for u in units:
         if u.ruled or u in placed or not u.active or u.kind == "webpage" \
-                or (u.lead.is_dir and u.lead.root in LIBRARY):
+                or (u.lead.is_dir and u.lead.root in SETTLED):
             continue
         words = family(u.lead.stem)
         limit = min((rank[i] for i in u.items if i in rank), default=len(parents))
@@ -1304,7 +1313,7 @@ def group(units, dirs, items, rules):
     for f, us in children.items():
         if f in nested:
             continue
-        if f.root in LIBRARY:
+        if f.root in SETTLED:
             base = f.path
         else:
             kinds = Counter(BINS[i.kind][0] for u in us for i in u.active if i.kind != "folder")
@@ -1324,7 +1333,7 @@ def group(units, dirs, items, rules):
         if not u.active or u.base:
             continue
         lead = u.lead
-        if any(i.is_dir and i.root in LIBRARY for i in u.items):
+        if any(i.is_dir and i.root in SETTLED for i in u.items):
             continue        # a folder that's already filed, and whatever shares its name
         elif lead in first:
             u.base = first[lead]        # its zip goes in with it
@@ -1364,7 +1373,105 @@ def group(units, dirs, items, rules):
     return first
 
 
-# ----------------------------------------------------------------- the plan
+# ------------------------------------------------------------- where to tidy
+
+# Folders that computers run from. Nothing is ever moved in or out of these.
+SYSTEM = ("/Applications", "/Library", "/System", "/bin", "/boot", "/cores", "/dev", "/etc", "/lib", "/lib32", "/lib64",
+          "/libx32", "/opt", "/private", "/proc", "/root", "/run", "/sbin", "/snap", "/srv", "/sys", "/tmp", "/usr", "/var")
+WINDOWS_OWN = {"windows", "program files", "program files (x86)", "programdata", "system volume information",
+               "$recycle.bin", "recovery", "perflogs", "msocache"}
+PROGRAMS = {"snap", "appdata", "library", "applications"}       # and these ones in your home folder
+PROJECT = CODE_DIRS | CODE_FILES | {"package.json", "pyproject.toml", "cargo.toml", "go.mod"}
+
+DUMPS = {"downloads", "desktop", "unsorted", "to sort", "misc", "stuff", "dump", "new folder"}
+FAMILY = {"pdf": "papers", "text": "papers", "sheet": "papers", "slides": "papers", "book": "papers",
+          "image": "media", "video": "media", "audio": "media", "subtitle": "media",
+          "archive": "downloads", "installer": "downloads"}
+OWN_FILES = re.compile(r"tidy(-plan.*\.txt|( \(\d+\))?\.py)")
+
+
+@dataclass
+class Place:
+    name: str       # 'Downloads' and so on for your main folders, 'home', or 'place' for any other folder
+    path: Path
+    count: int = 0
+    size: int = 0
+
+
+def off_limits(path):
+    """Why nothing should be moved in or out of here, or '' if it's fine."""
+    at_home = path == HOME or HOME in path.parents
+    parts = [p.lower() for p in (path.relative_to(HOME) if at_home else path).parts]
+    if any(p.startswith(".") for p in parts):
+        return "hidden folders belong to programs"
+    if at_home:
+        return "programs keep their own files there" if parts and parts[0] in PROGRAMS else ""
+    s = key(path).rstrip("/") + "/"
+    system = s == "/" or any(s.startswith(key(top) + "/") for top in SYSTEM) and not s.startswith("/run/media/")
+    return "it's part of the system" if system or WINDOWS_OWN & set(parts) else ""
+
+
+def names_in(folder):
+    try:
+        return os.listdir(folder)
+    except OSError:
+        return []
+
+
+def has_any(folder, marks):
+    return any(n.lower() in marks for n in names_in(folder))
+
+
+def runs_a_computer(folder):
+    """True for the top of a disk that a computer starts from."""
+    names = {n.lower() for n in names_in(folder)}
+    return any(marks <= names for marks in ({"windows", "program files"}, {"etc", "usr"}, {"system", "library", "applications"}))
+
+
+def in_project(folder):
+    """True if a folder is a code project or somewhere inside one."""
+    for p in (folder, *folder.parents):
+        if p == HOME or os.path.ismount(p):
+            return False
+        if has_any(p, PROJECT):
+            return True
+    return False
+
+
+def drives():
+    """Other disks that are plugged in."""
+    if MADE_UP:
+        return []
+    if WINDOWS:
+        kernel = ctypes.windll.kernel32
+        letters = [f"{chr(65 + n)}:\\" for n in range(26) if kernel.GetLogicalDrives() >> n & 1]
+        return [Path(d) for d in letters if kernel.GetDriveTypeW(d) in (2, 3)]      # USB sticks and hard disks
+    if MAC:
+        return [Path("/Volumes", n) for n in sorted(names_in("/Volumes")) if not Path("/Volumes", n).is_symlink()]
+    found = []
+    not_disks = {"nfs", "nfs4", "cifs", "smb3", "9p", "drvfs", "autofs", "squashfs", "iso9660", "tmpfs", "overlay"}
+    try:
+        lines = Path("/proc/mounts").read_text(errors="replace").splitlines()
+    except OSError:
+        return found
+    for line in lines:
+        where, kind = line.split(" ")[1:3]
+        where = re.sub(r"\\(\d{3})", lambda m: chr(int(m[1], 8)), where)       # spaces are written \040 there
+        if where.startswith(("/media/", "/run/media/", "/mnt/")) and kind not in not_disks and not kind.startswith("fuse."):
+            found.append(Path(where))
+    return found
+
+
+def messy(files):
+    """True for a pile of different things, going by the names. Not for an album, a film's folder or a project."""
+    kinds = Counter(KINDS.get(split_name(e.name)[1], "other") for e in files)
+    families = Counter()
+    for kind, n in kinds.items():
+        families[FAMILY.get(kind, "")] += n
+    del families[""]
+    total = sum(families.values())
+    mixed = len(families) > 1 and families.most_common(2)[1][1] >= max(3, total * .15)
+    return mixed and total >= 25 and total >= len(files) * .7 and not kinds["edit"]
 
 
 def listing(folder):
@@ -1385,38 +1492,203 @@ def tidy_bins(dirs, rules):
     return done
 
 
-def collect(dirs, rules):
-    items = []
-    bins = tidy_bins(dirs, rules) | {key(d) for d in dirs.values()}
+def not_filed(folder, dirs, rules):
+    """Everything lying in a folder, apart from what's hidden, already sorted or part of this script."""
+    done = tidy_bins(dirs, rules) | {key(d) for d in dirs.values()}
     here = key(Path(os.path.realpath(__file__))) + "/"
-    dirs = {n: d for n, d in dirs.items() if d.is_dir() and not rules.left_alone(n) and not rules.left_alone(d.name)}
+    return [e for e in listing(folder) if not hidden(e) and not OWN_FILES.fullmatch(e.name)
+            and key(Path(e.path)) not in done and not here.startswith(key(Path(os.path.realpath(e.path))) + "/")]
 
-    def add(entry, root):
-        try:
-            if not hidden(entry):
-                items.append(make_item(entry, root, rules))
-        except OSError:
-            pass        # gone while we were looking, or not ours to look at
 
-    for root, folder in dirs.items():
-        for e in listing(folder):
-            if key(Path(e.path)) in bins or here.startswith(key(Path(os.path.realpath(e.path))) + "/"):
-                continue
-            if re.fullmatch(r"tidy(-plan.*\.txt|( \(\d+\))?\.py)", e.name):
-                continue
-            add(e, root)
+def lying_around(dirs, rules):
+    """(entry, main folder) for everything that isn't filed yet in your main folders."""
+    dirs_open = {n: d for n, d in dirs.items() if d.is_dir() and not rules.left_alone(n) and not rules.left_alone(d.name)}
+    found = [(e, root) for root, folder in dirs_open.items() for e in not_filed(folder, dirs, rules)]
     # screenshots and screencasts pile up loose in these two
     for root, folder in (("Pictures", "Screenshots"), ("Videos", "Screencasts")):
-        inner = dirs[root] / folder if root in dirs else None
-        if inner and inner.is_dir() and not inner.is_symlink():
-            for e in listing(inner):
-                if e.is_file(follow_symlinks=False):
-                    add(e, f"{root}/{folder}")
+        inner = dirs[root] / folder
+        if root in dirs_open and inner.is_dir() and not inner.is_symlink():
+            found += [(e, f"{root}/{folder}") for e in listing(inner) if e.is_file(follow_symlinks=False) and not hidden(e)]
     # loose files sitting straight in home; folders there are never touched
-    for e in listing(HOME):
-        if e.is_file(follow_symlinks=False) and KINDS.get(split_name(e.name)[1], "other") not in ("code", "other", "edit"):
-            add(e, "home")
+    found += [(e, "home") for e in listing(HOME) if e.is_file(follow_symlinks=False) and not hidden(e)
+              and KINDS.get(split_name(e.name)[1], "other") not in ("code", "other", "edit")]
+    return found
+
+
+def inside(folder):
+    """The same layout as at home, all in one folder: its pictures go in a Pictures folder in there, and so on."""
+    return {"Downloads": folder, **{n: folder / n for n in ("Desktop", *LIBRARY)}}
+
+
+def make_items(found, rules):
+    items = []
+    for e, root in found:
+        try:
+            items.append(make_item(e, root, rules))
+        except OSError:
+            pass        # gone while we were looking, or not ours to look at
     return items
+
+
+def size_of(e):
+    try:
+        return e.stat(follow_symlinks=False).st_size
+    except OSError:
+        return 0
+
+
+def find_places(dirs, rules, found):
+    """Everywhere that could do with tidying: your main folders first, then the fullest of the others."""
+    main = {n: Place(n, dirs.get(n, HOME)) for n in (*dirs, "home")}
+    for e, root in found:
+        place = main[root.split("/")[0]]
+        is_dir = e.is_dir(follow_symlinks=False)
+        if (is_dir and root in LIBRARY) or rules.left_alone(e.name) or split_name(e.name)[1] in LAUNCH_EXT:
+            continue        # it wouldn't move anyway
+        place.count += 1
+        place.size += 0 if is_dir else size_of(e)
+
+    others = []
+    done = {key(d) for d in dirs.values()} | {key(HOME)}
+    skip = PROGRAMS | WINDOWS_OWN | SKIP_DIRS | {"users", "lost+found", "public"}
+    stop = time.time() + 8      # a big slow disk shouldn't keep anyone waiting
+    for top in (HOME, *drives()):
+        queue = deque([(top, 0)])
+        while queue and time.time() < stop:
+            here, level = queue.popleft()
+            try:
+                entries = [e for e in os.scandir(here) if not hidden(e)]
+            except OSError:
+                continue
+            if here != HOME:
+                if has_any(here, CODE_DIRS | CODE_FILES | NOT_PLAIN) or not os.access(here, os.W_OK):
+                    continue
+                files = [e for e in entries if e.is_file(follow_symlinks=False)]
+                known = sum(KINDS.get(split_name(e.name)[1], "other") in FAMILY for e in files)
+                if messy(files) or known >= 5 and (here.name.lower() in DUMPS or level == 0 and not runs_a_computer(here)):
+                    others.append(Place("place", here, len(files), sum(map(size_of, files))))
+            for e in entries if level < 3 else ():
+                low = e.name.lower()
+                if e.is_dir(follow_symlinks=False) and low not in skip and not low.endswith("_files") \
+                        and split_name(low)[1] not in MAC_APPS and key(Path(e.path)) not in done \
+                        and not rules.left_alone(e.name) and not os.path.ismount(e.path):
+                    queue.append((Path(e.path), level + 1))
+    others.sort(key=lambda p: -p.count)
+    return [p for p in main.values() if p.count] + others[:12]
+
+
+def named(word, dirs, rules):
+    """The place somebody means by 'downloads', '~/Old laptop' or 'D:/Stuff'."""
+    names = {**{n.lower(): n for n in dirs}, "home": "home", "~": "home"}
+    name = names.get(word.lower().rstrip("/\\"))
+    if name:
+        return Place(name, dirs.get(name, HOME))
+    path = Path(os.path.realpath(os.path.abspath(full(word))))
+    if not path.exists():
+        raise ValueError(f"there's no folder called {word}")
+    if not path.is_dir():
+        raise ValueError(f"{show(path)} is a file, not a folder")
+    for name, folder in (*dirs.items(), ("home", HOME)):
+        if key(path) == key(Path(os.path.realpath(folder))):
+            return Place(name, path)
+    if off_limits(path):
+        raise ValueError(f"{show(path)} stays as it is, because {off_limits(path)}")
+    if runs_a_computer(path):
+        raise ValueError(f"a computer starts from {show(path)}, so pick a folder on it instead")
+    if in_project(path):
+        raise ValueError(f"{show(path)} is part of a code project, and moving its files would break it")
+    if any((key(path) + "/").startswith(b + "/") for b in tidy_bins(dirs, rules)):
+        raise ValueError(f"{show(path)} is one this script fills, so it's sorted already")
+    if not os.access(path, os.W_OK):
+        raise ValueError(f"you're not allowed to move things in {show(path)}")
+    return Place("place", path)
+
+
+def pick(text, places, dirs, rules):
+    """'1 3', '2-4', 'all', '~/Old laptop' or a mix of them -> the places"""
+    whole = text.strip().strip("'\"")
+    if whole.lower() in ("", "all"):
+        return places
+    if not re.fullmatch(r"[\d ,-]+", whole) and full(whole).is_dir():
+        return [named(whole, dirs, rules)]      # a path with spaces and no quotes
+    if WINDOWS:
+        words = [w.strip("'\"") for w in re.findall(r'"[^"]+"|[^\s,]+', text)]
+    else:
+        lex = shlex.shlex(text, posix=True)
+        lex.whitespace += ","
+        lex.whitespace_split, lex.commenters = True, ""
+        words = list(lex)
+    chosen = []
+    for word in words:
+        numbers = re.fullmatch(r"(\d+)(?:-(\d+))?", word)
+        if not numbers:
+            chosen.append(named(word, dirs, rules))
+            continue
+        first, last = int(numbers[1]), int(numbers[2] or numbers[1])
+        if not 1 <= first <= last <= len(places):
+            raise ValueError(f"there's no {word} in the list")
+        chosen += places[first - 1:last]
+    return chosen
+
+
+def talking():
+    """True when there's somebody at the keyboard to ask."""
+    return sys.stdin is not None and sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def answer(question):
+    """What you type, or None if nobody does."""
+    try:
+        return input(question).strip()
+    except EOFError:
+        print()
+        return None
+
+
+def where(wanted, dirs, rules, found):
+    """(which of your main folders, which other folders) to tidy"""
+    everything = {*dirs, "home"}
+    if wanted and [w.lower() for w in wanted] != ["all"]:
+        try:
+            chosen = [named(w, dirs, rules) for w in wanted]
+        except ValueError as e:
+            sys.exit(f"Nothing has moved: {e}.")
+    elif not wanted and not talking():
+        return everything, []
+    else:
+        print("Looking for places that need tidying...")
+        chosen = places = find_places(dirs, rules, found)
+        if not wanted:
+            chosen = ask_where(places, dirs, rules)
+            if chosen is None:
+                return everything, []
+    return {p.name for p in chosen if p.name != "place"}, list(dict.fromkeys(p.path for p in chosen if p.name == "place"))
+
+
+def ask_where(places, dirs, rules):
+    print()
+    width = max([len(clean(show(p.path))) for p in places] + [20]) + 2
+    for n, p in enumerate(places, 1):
+        note = "your home folder, loose files only" if p.name == "home" else \
+            "another drive" if drive(p.path) != drive(HOME) else ""
+        print(f"{n:>4}  {clean(show(p.path)):<{width}} {many(p.count, 'thing'):>14} {human(p.size):>9}   {note}".rstrip())
+    if places:
+        question = "\nWhich ones? Type their numbers, or any other folder, or press Enter for all: "
+    else:
+        question = "Nothing looks untidy. Type a folder to tidy it anyway, or press Enter to stop: "
+    while True:
+        text = answer(question)
+        if text is None:
+            return None
+        if text.lower() in ("q", "quit", "no", "none") or not (text or places):
+            sys.exit("Nothing has moved.")
+        try:
+            return pick(text, places, dirs, rules)
+        except ValueError as e:
+            question = f"Sorry, {e}.\nWhich ones? "
+
+
+# ----------------------------------------------------------------- the plan
 
 
 def command(word):
@@ -1439,17 +1711,46 @@ def same_disk(to, src, dirs):
     return None
 
 
-def plan(days):
+def plan(days, wanted=(), last_question=False):
+    """Works out every move and writes the list. Gives back how many there are."""
     dirs = user_dirs()
     for p in plan_files(dirs):
         if changed_by_hand(p):
             sys.exit(f"{show(p)} has changes in it that you haven't used yet. Use it first:\n\n  {command('apply')}\n\n"
                      "Or delete it, then run plan again.")
     rules = read_rules()
+    found = lying_around(dirs, rules)
+    main, others = where(wanted, dirs, rules, found)
     print("Looking through your folders...")
-    items = collect(dirs, rules)
-    editing, edited = project_clips(items)
-    protect(items, editing, days, dirs)
+    runs = []                        # (where things go, what's there)
+    if main:
+        items = make_items(found, rules)
+        for i in items:
+            if i.root.split("/")[0] not in main:
+                i.hold = i.hold or ELSEWHERE
+            elif any(i.path == p or i.path in p.parents for p in others):
+                i.hold = PICKED
+        runs.append((dirs, items))
+    for p in others:
+        layout = inside(p)
+        runs.append((layout, make_items([(e, "place") for e in not_filed(p, layout, rules)], rules)))
+    everything = [i for _, items in runs for i in items]
+    editing, edited = project_clips(everything)
+    protect(runs, editing, days, dirs)
+    taken = set()
+    moves = [m for layout, items in runs for m in sort_out(layout, items, rules, taken)]
+    write_plan(moves, everything, dirs)
+    print_plan(moves, everything, runs, dirs, days, last_question)
+    lost = len({key(a) for a, _, _ in moves} & edited)
+    if lost:
+        print(f"\n  {many(lost, 'clip')} in this plan {'belongs' if lost == 1 else 'belong'} to video projects you haven't "
+              f"saved in {EDIT_DAYS} days.\n  If you open one of those later, it'll ask where the clip went, so point it at "
+              "the new folder.")
+    return len(moves)
+
+
+def sort_out(dirs, items, rules, taken):
+    """The moves for one layout: your main folders together, or one other folder. Each is (from, to, size)."""
     units = make_units(items)
     find_copies(units)
     inner = {dirs["Pictures"] / "Screenshots": "Pictures/Screenshots", dirs["Videos"] / "Screencasts": "Videos/Screencasts"}
@@ -1459,6 +1760,12 @@ def plan(days):
     units = [u for u in units if u.lead.root not in inner.values()]
     first = group(units, dirs, items, rules)
     units += shots
+    bases = {u.base for u in units if u.active and u.base}
+    if any(i.root == "place" for i in items) and len(bases) == 1:
+        top = bases.pop().relative_to(dirs["Downloads"]).parts[0]
+        if not (dirs["Downloads"] / top).exists():      # one kind of thing, like an album, so it's sorted already
+            for u in units:
+                u.base = None
 
     load = Counter()
     for u in units:
@@ -1469,8 +1776,7 @@ def plan(days):
         there = [n for n in os.listdir(base) if not n.startswith(".")] if base.is_dir() else []
         by_month[base] = any(re.fullmatch(r"20\d\d-\d\d", n) for n in there) or load[base] + len(there) > MONTHS_ABOVE
 
-    taken = set()
-    moves = []                       # (from, to, size)
+    moves = []
 
     def send(item, to):
         to = same_disk(to, item.path, dirs)
@@ -1499,14 +1805,7 @@ def plan(days):
                 if u.under:
                     to = to / u.under
             send(i, to / i.label)
-
-    write_plan(moves, items, dirs)
-    print_plan(moves, items, dirs, days)
-    lost = len({key(a) for a, _, _ in moves} & edited)
-    if lost:
-        print(f"\n  {many(lost, 'clip')} in this plan {'belongs' if lost == 1 else 'belong'} to video projects you haven't "
-              f"saved in {EDIT_DAYS} days.\n  If you open one of those later, it'll ask where the clip went: point it at "
-              f"{show(dirs['Videos'])}.")
+    return moves
 
 
 def plan_files(dirs):
@@ -1548,7 +1847,7 @@ def write_plan(moves, items, dirs):
         out.append("")
     held = defaultdict(list)
     for i in items:
-        if i.hold:
+        if i.hold and i.hold != ELSEWHERE:
             held[i.hold].append(i)
     out.append("# ------------------------------------------------------------ STAYING WHERE THEY ARE")
     out.append("")
@@ -1578,11 +1877,13 @@ def write_plan(moves, items, dirs):
         sys.exit(f"Couldn't write {show(path)}: {(e.strerror or str(e)).lower()}. Nothing has moved.")
 
 
-def print_plan(moves, items, dirs, days):
-    def root_of(path):
-        return max((r for r in dirs.values() if r in path.parents), key=lambda r: len(r.parts), default=HOME)
+def print_plan(moves, items, runs, dirs, days, last_question):
+    roots = {r for layout, _ in [(dirs, []), *runs] for r in layout.values()}
 
-    held = Counter(i.hold for i in items if i.hold)
+    def root_of(path):
+        return max((r for r in roots if r in path.parents), key=lambda r: len(r.parts), default=HOME)
+
+    held = Counter(i.hold for i in items if i.hold and i.hold != ELSEWHERE)
     groups = defaultdict(list)          # one line per folder in Documents, Videos and so on
     uploads = defaultdict(list)
     for a, b, size in moves:
@@ -1603,19 +1904,21 @@ def print_plan(moves, items, dirs, days):
         print("\nSTAYING WHERE THEY ARE")
         for why, n in held.most_common():
             print(f"{n:>7,}  {why}")
-    copies = groups.get(dirs[COPIES[0]] / COPIES[1])
-    if copies:
-        n = len(copies)
-        print(f"\n{n:,} exact {'copy' if n == 1 else 'copies'} ({human(sum(copies))}) would go into "
-              f"{show(dirs[COPIES[0]] / COPIES[1])}, to look at and delete yourself.")
+    for layout, _ in runs:
+        aside = layout[COPIES[0]] / COPIES[1]
+        if aside in groups:
+            n = len(groups[aside])
+            print(f"\n{n:,} exact {'copy' if n == 1 else 'copies'} ({human(sum(groups[aside]))}) would go into "
+                  f"{show(aside)}, to look at and delete yourself.")
     for service, sizes in uploads.items():
         print(f"\n{service} copies some of these folders to the internet, so {human(sum(sizes))} would be uploaded.")
     print(f"\n{'Nothing has moved yet. ' if moves else ''}The full list is in {show(dirs['Downloads'] / 'tidy-plan.txt')}")
-    if moves:
+    if moves and not last_question:
         print(f"\n  To do it:     {command('apply')}")
         print(f"  To undo it:   {command('undo')}")
     if held[RECENT.format(days)] and days > 3:
-        print(f"\n  To sort newer things too, count only the last 3 days as current work:\n  {command('plan --days 3')}")
+        again = "--days 3" if last_question else "plan --days 3"
+        print(f"\n  To sort newer things too, count only the last 3 days as current work:\n  {command(again)}")
 
 
 # ---------------------------------------------------------- apply and undo
@@ -1630,7 +1933,7 @@ def full(text):
 
 def read_plan(path, dirs):
     moves, bad = [], []
-    roots = [HOME, *dirs.values()]
+    mine = set(dirs.values())
     text = path.read_text(encoding="utf-8-sig", errors="surrogateescape")
     for n, line in enumerate(text.split("\n"), 1):
         if not line.strip() or line.lstrip().startswith("#"):
@@ -1644,15 +1947,21 @@ def read_plan(path, dirs):
             dst = dst / src.name
         if not src.is_absolute() or not dst.is_absolute():
             bad.append(f"line {n}: both sides need to be whole paths, starting with ~/")
-        elif not all(any(r in p.parents for r in roots) for p in (src, dst)):
-            bad.append(f"line {n}: both sides need to be inside your home folder")
         elif src in dst.parents:
             bad.append(f"line {n}: that would put a folder inside itself")
-        elif any(show(p).startswith("~/.") for p in (src, dst)):
-            bad.append(f"line {n}: hidden folders are off limits")
+        elif any(off_limits(p) and not mine & set(p.parents) for p in (src, dst)):
+            p = next(p for p in (src, dst) if off_limits(p))
+            bad.append(f"line {n}: {show(p.parent)} stays as it is, because {off_limits(p)}")
         elif src != dst:
             moves.append((src, dst))
     return moves, bad
+
+
+def disk_of(path):
+    """The folder a disk hangs on: /media/jane/Backup, or D:\\"""
+    while not os.path.ismount(path) and path != path.parent:
+        path = path.parent
+    return path
 
 
 def apply():
@@ -1668,6 +1977,10 @@ def apply():
         sys.exit("Nothing moved. These lines in the plan need fixing:\n  " + "\n  ".join(bad))
     if not moves:
         sys.exit("The plan has no moves in it.")
+    gone = sorted({show(src.parent) for src, _ in moves if not src.parent.exists()})
+    if gone:
+        sys.exit(f"Nothing moved, because {gone[0]} isn't there right now. If it's on a drive, plug that in and run apply "
+                 "again.")
     made_at = path.stat().st_mtime
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     busy = running_paths()
@@ -1697,6 +2010,8 @@ def apply():
     except OSError as e:
         no_log(e)
 
+    for disk in sorted({disk_of(src) for src, _ in moves} - {disk_of(HOME)}):
+        note(disk=str(disk))
     for src, dst in moves:
         if not os.path.lexists(src):
             if not os.path.lexists(dst):        # if it's at the other end, an earlier run moved it
@@ -1754,8 +2069,14 @@ def undo():
             steps.append(json.loads(line))
         except ValueError:
             pass        # a half-written last line
+    for step in steps:
+        if "disk" in step and not (os.path.exists(step["disk"]) and os.path.ismount(step["disk"])):
+            sys.exit(f"Some of these things are on {step['disk']}, which isn't there right now. Plug it in and run undo "
+                     "again. Nothing has moved.")
     back, problems = 0, []
     for step in reversed(steps):
+        if "disk" in step:
+            continue
         if "made" in step:
             try:
                 os.rmdir(step["made"])
@@ -1800,6 +2121,16 @@ def show_rules():
           if new or not yours else f"There {'is' if yours == 1 else 'are'} {many(yours, 'rule')} of yours in it.")
 
 
+def guide(days):
+    """Everything in one go: where, what would move, and a last question before it does."""
+    if plan(days, last_question=True):
+        if (answer("\nMove them now? Type yes to go ahead: ") or "").lower() in ("y", "yes"):
+            print()
+            apply()
+        else:
+            print(f"Nothing has moved. If you change your mind:   {command('apply')}")
+
+
 def main():
     args = sys.argv[1:]
     sys.stdout.reconfigure(errors="replace")
@@ -1813,8 +2144,10 @@ def main():
         except (IndexError, ValueError):
             sys.exit("--days needs a number, for example --days 3")
         del args[at:at + 2]
-    if args == ["plan"]:
-        plan(days)
+    if not args and talking():
+        guide(days)
+    elif args[:1] == ["plan"]:
+        plan(days, args[1:])
     elif args == ["apply"]:
         apply()
     elif args == ["undo"]:

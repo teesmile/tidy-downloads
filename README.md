@@ -1,28 +1,38 @@
 # tidy-files
 
-One Python file that tidies the files on your computer. It sorts Downloads, Desktop, Documents, Pictures, Videos and Music, plus loose documents and media in your home folder.
+One Python file that tidies the files on your computer: the usual folders, plus any other folder or drive you pick.
 
 You see every move before anything happens. It never deletes a file or writes over one, and one command puts everything back where it was.
 
 ```
+$ python3 ~/tidy.py
+Looking for places that need tidying...
+
+   1  ~/Downloads                 70 things    713 MB
+   2  ~/Desktop                   38 things   30.9 MB
+   3  ~/Old laptop               212 things    3.0 GB
+   4  /media/jane/Backup          61 things    116 MB   another drive
+
+Which ones? Type their numbers, or any other folder, or press Enter for all: 1 2
+Looking through your folders...
+
 WHERE THINGS WOULD GO              things      size
 ~/Pictures/Screenshots                 38   30.9 MB
 ~/Pictures/WhatsApp                    26    9.5 MB
-~/Documents/PDFs                       25   95.1 MB
+~/Documents/PDFs                       24   93.1 MB
 ~/Videos/Camera                         5    401 MB
 ~/Documents/Money and forms             4    800 KB
 ~/Downloads/Zip files                   4    205 MB
 ~/Documents/Garden plan                 3    4.8 MB
 ~/Documents/CV and applications         3    900 KB
-...
+Total                                 107    746 MB
 
 Nothing has moved yet. The full list is in ~/Downloads/tidy-plan.txt
 
-  To do it:     python3 ~/tidy.py apply
-  To undo it:   python3 ~/tidy.py undo
+Move them now? Type yes to go ahead:
 ```
 
-It works on Linux and macOS as well as Windows. It needs Python 3.9 or newer, installs nothing and never goes online.
+It works on Linux and macOS as well as Windows. It needs Python 3.9 or newer and nothing else, and it never goes online.
 
 ## Get it
 
@@ -30,14 +40,14 @@ Linux and macOS:
 
 ```sh
 curl -o ~/tidy.py https://raw.githubusercontent.com/teesmile/tidy-files/main/tidy.py
-python3 ~/tidy.py plan
+python3 ~/tidy.py
 ```
 
 Windows, in PowerShell:
 
 ```powershell
 curl.exe -o $HOME\tidy.py https://raw.githubusercontent.com/teesmile/tidy-files/main/tidy.py
-py $HOME\tidy.py plan
+py $HOME\tidy.py
 ```
 
 If Windows doesn't know `py`, get Python from [python.org](https://www.python.org/downloads/) first.
@@ -46,10 +56,11 @@ If Windows doesn't know `py`, get Python from [python.org](https://www.python.or
 
 | Command | What it does |
 |---|---|
-| `plan` | Looks, moves nothing and writes the full list to `tidy-plan.txt` in Downloads |
-| `apply` | Does what the plan says |
-| `undo` | Puts everything back. Run it again to go back one more run |
-| `rules` | Shows the file your own rules go in |
+| `tidy.py` | Shows what would move in the places you pick, and asks before it moves anything |
+| `tidy.py plan` | Writes the full list of moves to `tidy-plan.txt` in Downloads, and moves nothing |
+| `tidy.py apply` | Does what the plan says |
+| `tidy.py undo` | Puts everything back. Run it again to go back one more run |
+| `tidy.py rules` | Shows the file your own rules go in |
 
 The plan is a text file with one move per line:
 
@@ -57,9 +68,24 @@ The plan is a text file with one move per line:
 ~/Downloads/invoice-0042.pdf  =>  ~/Documents/Money and forms/invoice-0042.pdf
 ```
 
-Read it before you apply it. Delete a line to leave that file alone, or change the right side to send it somewhere else.
+To change something first, use `plan`, edit the file and then run `apply`. Delete a line to leave that file alone, or change the right side to send it somewhere else.
 
-Anything that changed in the last 7 days stays where it is, because you may still be working on it. To make that 3 days, run `plan --days 3`.
+Anything that changed in the last 7 days stays where it is, because you may still be working on it. To make that 3 days, add `--days 3`.
+
+## Pick where
+
+It looks round your computer first and lists the places that could do with tidying. Those are your main folders, plus any other folder or plugged-in drive that's a pile of different things. Type the numbers you want, or press Enter for all of them. You can also type a folder that isn't on the list.
+
+To skip the question, say where in the command:
+
+```sh
+python3 ~/tidy.py plan downloads desktop
+python3 ~/tidy.py plan "~/Old laptop"
+python3 ~/tidy.py plan /media/jane/Backup
+python3 ~/tidy.py plan all
+```
+
+What's in Downloads and on the Desktop goes to your Documents, Pictures, Videos and Music. Any other folder or drive is sorted inside itself, so its pictures go in a Pictures folder in there and nothing leaves it.
 
 ## Where things go
 
@@ -76,8 +102,8 @@ Anything that changed in the last 7 days stays where it is, because you may stil
 - code projects, and anything that a launcher, shell script, scheduled job or browser extension points at
 - keys, login files, password databases and VPN settings, going by their names
 - clips used by a Kdenlive or Shotcut project you saved in the last 30 days
-- folders you've already put in Documents, Pictures, Videos or Music
-- any other folder, such as your own projects in your home folder
+- folders you've already put in Documents, Pictures, Videos or Music, and folders inside any other place you pick
+- the system's own folders, and anything hidden
 
 ## Your own rules
 
@@ -108,6 +134,8 @@ It started as a way to clean up an Ubuntu laptop, and that's where it's had the 
 If OneDrive, iCloud, Dropbox or Google Drive looks after your Documents or Pictures, whatever goes in there gets uploaded. The plan says how much when it can tell.
 
 It doesn't know video editors other than Kdenlive and Shotcut. Others may ask where a clip went: point them at the new folder, or add a `leave` line for that clip before you start.
+
+If you sorted something on a drive, plug that drive in before you undo it. The script waits until it's back.
 
 macOS asks whether your terminal may look in Downloads and Documents. It can't sort what it isn't allowed to see.
 

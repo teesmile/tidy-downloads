@@ -7,6 +7,7 @@ Standard library only. Nothing outside a temporary folder is touched.
 
 import os
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -372,6 +373,159 @@ print('fine')
         self.assertEqual(len(self.planned()), len(names))
         self.assertIn(f"Moved {len(names)} things.", self.tidy("apply")[1])
         self.tidy("undo")
+        self.assertEqual(before, self.snapshot())
+
+    # ------------------------------------------------------ other places
+
+    def pile(self, folder):
+        """The sort of folder things get dumped in."""
+        for n in range(12):
+            self.put(f"{folder}/{chr(97 + n)}{chr(98 + n)} letter.pdf")
+            self.put(f"{folder}/IMG-202403{n + 10}-WA00{n + 10}.jpg")
+            self.put(f"{folder}/{chr(97 + n)}{chr(99 + n)}.zip")
+        self.put(f"{folder}/Garden plan/beds.xlsx")
+        self.put(f"{folder}/garden-plan-v2.pdf")
+        self.put(f"{folder}/ledger.qbw")
+
+    def talk(self, *answers, args=(), patch=""):
+        """Runs it as if somebody was typing these."""
+        code, out = self.changed(f"""
+import builtins
+answers = {list(answers)!r}
+def typed(question):
+    print(question, end="")
+    if not answers: raise EOFError
+    print(answers[0])
+    return answers.pop(0)
+builtins.input, tidy.talking = typed, lambda: True
+{patch}
+sys.argv += {list(args)!r}
+tidy.main()
+""")
+        return code, out
+
+    def test_it_finds_the_piles_and_nothing_else(self):
+        self.pile("Old laptop")
+        self.put("Downloads/a.pdf")
+        for n in range(40):
+            self.put(f"Album/DSC{n:04d}.jpg")                       # one kind of thing
+            self.put(f"my-app/{n}.{['png', 'pdf'][n % 2]}")         # a code project
+            self.put(f"Edits/ep 1/{n}.png")                         # pictures and sound for one video
+            self.put(f".cache/thing/{n}.{['png', 'pdf'][n % 2]}")
+        self.put("my-app/package.json")
+        for name in ("voice.mp3", "cut.mp4", "cut.srt"):
+            self.put(f"Edits/ep 1/{name}")
+        code, out = self.talk("q", args=["plan"])
+        self.assertEqual(re.findall(r"^ +\d+  (\S.*?)  ", out, re.M), ["~/Downloads", "~/Old laptop"], out)
+        self.assertIn("Nothing has moved.", out)
+
+    def test_another_folder_is_sorted_inside_itself(self):
+        self.pile("Old laptop")
+        self.put("Downloads/a.pdf")
+        before = self.snapshot()
+        moves = self.planned("~/Old laptop")
+        self.assertEqual(len(moves), 37)
+        self.assertTrue(all(b.startswith("Old laptop/") for b in moves.values()))
+        self.assertEqual(moves["Old laptop/ab letter.pdf"], "Old laptop/Documents/PDFs/ab letter.pdf")
+        self.assertEqual(moves["Old laptop/garden-plan-v2.pdf"], "Old laptop/Garden plan/garden-plan-v2.pdf")
+        self.assertNotIn("Old laptop/ledger.qbw", moves)
+        self.assertNotIn("Old laptop/Garden plan", moves)
+        self.assertIn("Moved 37 things.", self.tidy("apply")[1])
+        self.assertEqual(self.planned("~/Old laptop"), {})
+        self.put("Old laptop/late.pdf")
+        self.assertEqual(self.planned("~/Old laptop"), {"Old laptop/late.pdf": "Old laptop/Documents/PDFs/late.pdf"})
+        (self.home / "Old laptop/late.pdf").unlink()
+        self.tidy("undo")
+        self.assertEqual(before, self.snapshot())
+
+    def test_an_album_stays_an_album(self):
+        for n in range(30):
+            self.put(f"Album/DSC{n:04d}.jpg")
+        self.assertEqual(self.planned("~/Album"), {})
+
+    def test_only_what_you_pick(self):
+        self.pile("Old laptop")
+        self.put("Downloads/garden-list.pdf")
+        self.put("Desktop/b.pdf")
+        self.put("Documents/Garden/seeds.txt")
+        self.put("Documents/c.docx")
+        self.assertEqual(self.planned("downloads"), {"Downloads/garden-list.pdf": "Documents/Garden/garden-list.pdf"})
+        self.assertEqual(set(self.planned("Desktop", "Documents")), {"Desktop/b.pdf", "Documents/c.docx"})
+        self.assertEqual(len(self.planned("all")), 40)
+        self.assertEqual(len(self.planned()), 3)        # nobody to ask, so the usual folders
+
+    def test_answers(self):
+        self.pile("Old laptop")
+        self.put("Downloads/a.pdf")
+        self.put("Desktop/b.pdf")
+        for typed, count in (("", 39), ("all", 39), ("1", 1), ("1 2", 2), ("1-2", 2), ("2, 3", 38), ("~/Old laptop", 37),
+                             ('"~/Old laptop" 1', 38), ("desktop", 1), (str(self.home / "Old laptop"), 37)):
+            with self.subTest(typed):
+                code, out = self.talk(typed, args=["plan"])
+                self.assertEqual(code, 0, out)
+                self.assertIn(f"Total{' ' * 9}", out)
+                self.assertEqual(int([line for line in out.splitlines() if line.startswith("Total")][0].split()[1]), count, out)
+        for typed, why in (("7", "no 7 in the list"), ("~/nowhere", "no folder called"), ("~/Downloads/a.pdf", "is a file")):
+            with self.subTest(typed):
+                code, out = self.talk(typed, "q", args=["plan"])
+                self.assertIn(why, out)
+                self.assertIn("Nothing has moved.", out)
+
+    def test_places_it_wont_touch(self):
+        self.put("my-app/.git/HEAD")
+        self.put("my-app/docs/a.pdf")
+        self.put(".config/thing/a.pdf")
+        self.put("Documents/PDFs/a.pdf")
+        self.put("AppData/a.pdf" if WINDOWS else "snap/a.pdf")
+        system = "C:/Windows/System32" if WINDOWS else "/usr"
+        for place, why in ((system, "part of the system"), ("~/my-app", "code project"), ("~/my-app/docs", "code project"),
+                           ("~/.config/thing", "belong to programs"), ("~/Documents/PDFs", "sorted already"),
+                           ("~/AppData" if WINDOWS else "~/snap", "their own files")):
+            with self.subTest(place):
+                code, out = self.tidy("plan", place)
+                self.assertNotEqual(code, 0)
+                self.assertIn(why, out)
+                self.assertFalse(self.plan_path.exists())
+
+    def test_all_in_one_go(self):
+        self.put("Downloads/a.pdf")
+        before = self.snapshot()
+        code, out = self.talk("", "no")
+        self.assertIn("Nothing has moved. If you change your mind", out)
+        self.assertEqual(before, self.snapshot())
+        code, out = self.talk("", "yes")
+        self.assertIn("Moved 1 thing.", out)
+        self.assertTrue((self.home / "Documents/PDFs/a.pdf").exists())
+        self.tidy("undo")
+        self.assertEqual(before, self.snapshot())
+
+    def test_a_folder_picked_inside_downloads(self):
+        self.pile("Downloads/Phone")
+        self.put("Downloads/a.pdf")
+        moves = self.planned("downloads", "~/Downloads/Phone")
+        self.assertNotIn("Downloads/Phone", moves)
+        self.assertEqual(moves["Downloads/a.pdf"], "Documents/PDFs/a.pdf")
+        self.assertEqual(moves["Downloads/Phone/ac.zip"], "Downloads/Phone/Zip files/ac.zip")
+
+    def test_a_drive_that_is_pulled_out(self):
+        self.pile("drive")
+        drive = str(self.home / "drive")
+        # tidy.py looks for drives outside your home folder, so it's told that this one is a drive
+        patch = f"real = os.path.ismount\nos.path.ismount = lambda p: str(p) == {drive!r} or real(p)\n" \
+                f"tidy.drives = lambda: [tidy.Path({drive!r})]"
+        code, out = self.talk("", args=["plan"], patch=patch)
+        self.assertIn("~/drive", out)
+        away = self.home / "Documents/away"
+        os.rename(drive, away)
+        self.assertIn("isn't there right now", self.talk(args=["apply"], patch=patch)[1])
+        self.assertTrue(self.plan_path.exists())
+        os.rename(away, drive)
+        before = self.snapshot()
+        self.assertIn("Moved 37 things.", self.talk(args=["apply"], patch=patch)[1])
+        os.rename(drive, away)
+        self.assertIn("Plug it in", self.talk(args=["undo"], patch=patch)[1])
+        os.rename(away, drive)
+        self.assertIn("Put 37 things back", self.talk(args=["undo"], patch=patch)[1])
         self.assertEqual(before, self.snapshot())
 
     # ----------------------------------------------------------- your rules
