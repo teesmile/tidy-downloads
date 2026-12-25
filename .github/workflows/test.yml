@@ -9,23 +9,24 @@ permissions:
 
 jobs:
   test:
-    name: ${{ matrix.system }}, Python ${{ matrix.python }}
+    name: ${{ matrix.system }}
     runs-on: ${{ matrix.system }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        system: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.9", "3.14"]
-        exclude:            # GitHub has no Python this old for the newest Ubuntu
-          - system: ubuntu-latest
-            python: "3.9"
-        include:
-          - system: ubuntu-24.04
-            python: "3.9"
+        system: [ubuntu-latest, ubuntu-24.04, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - name: Newest Python
+        uses: actions/setup-python@v7
         with:
-          python-version: ${{ matrix.python }}
+          python-version: "3.14"
       - run: python -m unittest discover -s tests -v
+      - name: Oldest Python it works with
+        if: matrix.system != 'ubuntu-latest'      # GitHub has no Python this old for it
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.9"
+      - if: matrix.system != 'ubuntu-latest'
+        run: python -m unittest discover -s tests -v
