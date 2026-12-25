@@ -1,6 +1,6 @@
-# tidy-downloads
+# tidy-files
 
-One Python file that sorts out a messy Downloads folder, and Desktop, Documents, Pictures, Videos and Music along with it.
+One Python file that tidies the files on your computer. It sorts Downloads, Desktop, Documents, Pictures, Videos and Music, plus loose documents and media in your home folder.
 
 You see every move before anything happens. It never deletes a file or writes over one, and one command puts everything back where it was.
 
@@ -18,8 +18,8 @@ WHERE THINGS WOULD GO              things      size
 
 Nothing has moved yet. The full list is in ~/Downloads/tidy-plan.txt
 
-  To do it:     python3 ~/Downloads/tidy.py apply
-  To undo it:   python3 ~/Downloads/tidy.py undo
+  To do it:     python3 ~/tidy.py apply
+  To undo it:   python3 ~/tidy.py undo
 ```
 
 It works on Linux and macOS as well as Windows. It needs Python 3.9 or newer, installs nothing and never goes online.
@@ -29,15 +29,15 @@ It works on Linux and macOS as well as Windows. It needs Python 3.9 or newer, in
 Linux and macOS:
 
 ```sh
-curl -o ~/Downloads/tidy.py https://raw.githubusercontent.com/teesmile/tidy-downloads/main/tidy.py
-python3 ~/Downloads/tidy.py plan
+curl -o ~/tidy.py https://raw.githubusercontent.com/teesmile/tidy-files/main/tidy.py
+python3 ~/tidy.py plan
 ```
 
 Windows, in PowerShell:
 
 ```powershell
-curl.exe -o $HOME\Downloads\tidy.py https://raw.githubusercontent.com/teesmile/tidy-downloads/main/tidy.py
-py $HOME\Downloads\tidy.py plan
+curl.exe -o $HOME\tidy.py https://raw.githubusercontent.com/teesmile/tidy-files/main/tidy.py
+py $HOME\tidy.py plan
 ```
 
 If Windows doesn't know `py`, get Python from [python.org](https://www.python.org/downloads/) first.
@@ -77,6 +77,7 @@ Anything that changed in the last 7 days stays where it is, because you may stil
 - keys, login files, password databases and VPN settings, going by their names
 - clips used by a Kdenlive or Shotcut project you saved in the last 30 days
 - folders you've already put in Documents, Pictures, Videos or Music
+- any other folder, such as your own projects in your home folder
 
 ## Your own rules
 

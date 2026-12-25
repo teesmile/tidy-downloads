@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-tidy.py - sorts out a messy Downloads folder, and Desktop, Documents, Pictures, Videos and Music with it.
+tidy.py - tidies the files on your computer: Downloads, Desktop, Documents, Pictures, Videos and Music,
+and loose documents and media in your home folder.
 
   plan     looks, moves nothing and writes every move it would make to tidy-plan.txt in Downloads
   apply    does what the plan says
@@ -12,7 +13,7 @@ Add --days 3 to plan to count only the last 3 days as current work instead of 7.
 It never deletes anything and never overwrites anything. Every move is written to a
 log before it happens, so undo works even if the computer dies halfway.
 
-https://github.com/teesmile/tidy-downloads
+https://github.com/teesmile/tidy-files
 """
 
 import ctypes
